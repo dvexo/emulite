@@ -19,7 +19,7 @@ class AutomationDisabled(EmuliteError):
 
 
 class AuthenticationError(EmuliteError):
-    """The token was refused (Emulite was restarted: create a new Emulite() object)."""
+    """The token was refused. After a restart of Emulite the connection reads the new one by itself."""
 
 
 class LimitReached(EmuliteError):

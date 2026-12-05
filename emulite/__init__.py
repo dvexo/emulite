@@ -3,11 +3,18 @@
     from emulite import Emulite
     emu = Emulite()
     with emu.create(mode="single") as phone:
+        phone.wait_ready()
         phone.install("app.apk")
-        print(phone.shell("getprop ro.build.version.release"))
+        phone.launch("com.example.app")
+        phone.tap_on(text="Sign in")
+
+    # many phones, 3 at a time; one failure never stops the others
+    result = emu.start_all(emu.phones(name="shop-*"))
+    print(result.summary())
 """
 
-from .client import MODES, Emulite, Phone
+from .bulk import BulkResult
+from .client import KEYS, MODES, Emulite, Phone
 from .errors import (
     AbiNotSupported,
     AuthenticationError,
@@ -21,10 +28,11 @@ from .errors import (
     PhoneNotRunning,
     Queued,
 )
+from .ui import Node, UiTree
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
-    "Emulite", "Phone", "MODES",
+    "Emulite", "Phone", "MODES", "KEYS", "BulkResult", "UiTree", "Node",
     "EmuliteError", "EmuliteNotRunning", "AutomationDisabled", "AuthenticationError", "LimitReached",
     "ModeNotAllowed", "AbiNotSupported", "PhoneNotFound", "PhoneNotRunning", "PhoneExists", "Queued",
 ]
