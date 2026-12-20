@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import bulk
+from . import bulk, profiles
 from .errors import AuthenticationError, EmuliteError, EmuliteNotRunning, PhoneNotRunning, Queued, from_answer
 from .ui import UiTree
 
@@ -61,6 +61,29 @@ def input_text_arg(text):
     if any(ord(c) > 126 or ord(c) < 32 for c in text):
         raise ValueError("Phone.type() types one line of plain ASCII text (the limit of Android's `input text`); press Enter with phone.key('enter').")
     return shlex.quote(text.replace(" ", "%s"))
+
+
+def create_args(mode="single", name=None, width=None, height=None, dpi=None, memory_mb=512, cpus=4, props=None, device=None):
+    """The request emu.create() sends, as a dict (no Emulite needed: used by the tests).
+
+    `device` (a profiles.Device or its name) gives width, height, dpi and props; any of
+    width, height or dpi given here wins over it, and `props` are added to the device's
+    (a key in both: yours wins). Without a device the Generic phone's values are used."""
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}")
+    d = profiles.get(device) if device is not None else profiles.GENERIC
+    merged = dict(d.props)
+    merged.update(props or {})
+    return {
+        "name": name or f"py-{secrets.token_hex(3)}",
+        "mode": mode,
+        "width": d.width if width is None else width,
+        "height": d.height if height is None else height,
+        "dpi": d.dpi if dpi is None else dpi,
+        "memoryMb": memory_mb,
+        "cpus": cpus,
+        "props": sorted(merged.items()),
+    }
 
 
 def keycode(key):
@@ -188,22 +211,64 @@ class Emulite:
         """Phones, the start queue, the account's limits and the VM's memory."""
         return self._call("status", timeout=60)
 
-    def create(self, mode="single", name=None, width=720, height=1280, dpi=320, memory_mb=512, cpus=4, props=None):
-        """Create a phone and return it (not started). `mode`: single, mid or full.
-        `props`: display properties only, e.g. {"ro.product.model": "Pixel6"}."""
-        if mode not in MODES:
-            raise ValueError(f"mode must be one of {MODES}")
-        name = name or f"py-{secrets.token_hex(3)}"
-        self._call("create", name=name, mode=mode, width=width, height=height, dpi=dpi, memoryMb=memory_mb, cpus=cpus, props=sorted((props or {}).items()), timeout=120)
-        return self.phone(name)
+    def create(self, mode="single", name=None, width=None, height=None, dpi=None, memory_mb=512, cpus=4, props=None, device=None):
+        """Create a phone (a profile) and return it as a Phone. It is NOT started: call
+        phone.start(), or use `with emu.create(...) as phone:`. The same as the New
+        instance wizard; the same checks apply.
+
+        mode       "single" | "mid" | "full" (wizard: Mode). Must be in your plan
+                   (emu.limits["modes"]), else ModeNotAllowed.
+        name       1-40 letters, digits, ".", "_" or "-", starting with a letter or digit
+                   (wizard: Name). None: "py-" and 6 random hex digits. A name that
+                   exists: PhoneExists.
+        device     a device profile (wizard: Device): emulite.profiles.GENERIC, S21, A52,
+                   REDMI_NOTE_11, SMALL, TABLET, or its name ("s21", "tablet" ...).
+                   None: the Generic phone. It sets width, height, dpi and props.
+        width, height, dpi
+                   screen in pixels and density; given here they win over the device.
+                   Allowed: width 240-2160, height 320-3840, dpi 120-640.
+        memory_mb  RAM limit in MB, 256-8192 (wizard: Memory limit; default 512). What
+                   does not fit goes to swap. One app needs about 490 MB uncapped.
+        cpus       CPU cores for Android, 1-16 (wizard: CPU cores; default 4; the
+                   wizard offers 2, 4, 6, 8). Apps always run on one of them.
+        props      extra display properties, e.g. {"ro.product.model": "Pixel6"}; added
+                   to the device's. Only emulite.profiles.ALLOWED_PROPS; values letters,
+                   digits, ".", "_", "-" (no spaces). Never fingerprint, serial or IMEI.
+
+        Graphics is always software rendering (no option: GPU pass-through is not
+        available under WSL2). A proxy is set later in the app's Network tab (no option
+        here). Only the Generic phone with 512 MB and 4 cores, no props, can start from
+        the warm pool. Out of range or a refused value: EmuliteError.
+
+        >>> phone = emu.create(device="s21", name="shop-1", memory_mb=1024, cpus=2)
+        >>> phone.start(wait_ready=True)
+        """
+        args = create_args(mode, name, width, height, dpi, memory_mb, cpus, props, device)
+        self._call("create", timeout=120, **args)
+        return self.phone(args["name"])
 
     def get_or_create(self, name, mode="single", **kwargs):
-        """The phone called `name`; created first (with these settings) if it does not exist."""
+        """The phone called `name`; created first if it does not exist, with `mode` and
+        any create() keyword (device, memory_mb, cpus, width, height, dpi, props).
+        Safe to run again: an existing phone is returned as it is, even if its settings
+        differ from these (they are not changed). Not started.
+
+        >>> phone = emu.get_or_create("shop-1", device="s21")
+        """
         return self.get(name) or self.create(mode=mode, name=name, **kwargs)
 
     def create_many(self, count, prefix="py", mode="single", start_at=1, **kwargs):
-        """Create `count` phones named <prefix>-1, <prefix>-2 ... (names that exist are
-        reused, not created again). Returns them in order."""
+        """Create `count` phones named <prefix>-<n> for n = start_at ... (default
+        "py-1", "py-2" ...; no zero padding: the wizard's "How many" makes name-01 ...).
+        Each goes through get_or_create(): names that exist are reused as they are, not
+        created again. Takes the create() keywords (device, memory_mb, cpus ...).
+        Returns the phones in order; none is started (see start_all()). Created one at a
+        time; a failure (PhoneExists cannot happen, but ModeNotAllowed or a bad value
+        can) raises, and the phones made before it stay.
+
+        >>> phones = emu.create_many(10, prefix="small", device="small", memory_mb=384)
+        >>> emu.start_all(phones).summary()
+        """
         out = []
         for i in range(start_at, start_at + count):
             out.append(self.get_or_create(f"{prefix}-{i}", mode=mode, **kwargs))
@@ -234,9 +299,23 @@ class Emulite:
         return bulk.run(self._resolve(phones), task, parallel=parallel, retries=retries, on_done=on_done, action=action)
 
     def start_all(self, phones=None, parallel=3, wait_ready=True, wait_queued=600, on_done=None):
-        """Start phones, `parallel` at a time (3: an Android boot keeps about two CPU
-        cores busy). Starts Emulite queues for memory are waited for up to `wait_queued`
-        seconds. With `wait_ready`, each is reported only once Android has booted."""
+        """Start phones, `parallel` at a time, and return a BulkResult (.ok, .failed,
+        .summary()); one failure never stops the others.
+
+        phones       Phone objects or names; None: every phone that is stopped,
+                     sleeping or in deep sleep.
+        parallel     how many start at once (3: an Android boot keeps about two CPU
+                     cores busy; more makes each slower, not the batch faster).
+        wait_ready   True: each is reported only once Android has booted.
+        wait_queued  seconds to wait for a start Emulite queued for memory (default
+                     600); after that the phone is reported failed with Queued.
+        on_done      on_done(name, value, error), called as each one finishes.
+
+        The plan's limit of phones running at once applies: starts beyond it are
+        reported failed with LimitReached (not retried).
+
+        >>> print(emu.start_all(emu.phones(name="shop-*")).summary())
+        """
 
         def go(p):
             r = p.start(wait_queued=wait_queued)
@@ -325,10 +404,21 @@ class Phone:
 
     # -- lifecycle -------------------------------------------------------------------
     def start(self, wait_queued=0, wait_ready=False):
-        """Start (or wake) the phone. Returns Emulite's report, e.g. "pool 170 170".
-        If memory is short Emulite queues the start: then Queued is raised, unless
-        `wait_queued` seconds are given to wait for it to run. With `wait_ready`,
-        returns only once Android has finished booting (see wait_ready())."""
+        """Start (or wake) the phone; the same as Start in the app. Returns Emulite's
+        report, e.g. "pool 170 170" (taken from the warm pool) or "absent ..." (a boot).
+
+        wait_queued  if memory is short Emulite queues the start (the app shows it as
+                     queued) and Queued is raised at once; give seconds to wait for it
+                     to run instead (then Queued only after that time).
+        wait_ready   True: return only once Android has finished booting (see
+                     wait_ready()); False: return once the phone is running, which can
+                     be before Android answers (the app shows Preparing meanwhile).
+
+        Raises LimitReached when the plan's limit of phones running at once is reached,
+        PhoneNotFound for an unknown name.
+
+        >>> phone.start(wait_ready=True)          # "Start it right away" in the wizard
+        """
         r = self._emu._call("start", name=self.name)
         if r == "queued":
             deadline = time.time() + wait_queued

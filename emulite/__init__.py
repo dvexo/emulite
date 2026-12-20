@@ -2,7 +2,7 @@
 
     from emulite import Emulite
     emu = Emulite()
-    with emu.create(mode="single") as phone:
+    with emu.create(mode="single", device="s21") as phone:
         phone.wait_ready()
         phone.install("app.apk")
         phone.launch("com.example.app")
@@ -13,6 +13,7 @@
     print(result.summary())
 """
 
+from . import profiles
 from .bulk import BulkResult
 from .client import KEYS, MODES, Emulite, Phone
 from .errors import (
@@ -30,9 +31,9 @@ from .errors import (
 )
 from .ui import Node, UiTree
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = [
-    "Emulite", "Phone", "MODES", "KEYS", "BulkResult", "UiTree", "Node",
+    "Emulite", "Phone", "MODES", "KEYS", "BulkResult", "UiTree", "Node", "profiles",
     "EmuliteError", "EmuliteNotRunning", "AutomationDisabled", "AuthenticationError", "LimitReached",
     "ModeNotAllowed", "AbiNotSupported", "PhoneNotFound", "PhoneNotRunning", "PhoneExists", "Queued",
 ]

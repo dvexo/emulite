@@ -67,11 +67,24 @@ class Live(unittest.TestCase):
         self.assertEqual(raw(port, "/v1/status", token, headers={"Origin": "http://evil.example"})[0], 403)
         self.assertEqual(raw(port, "/v1/status", token, headers={"Host": f"evil.example:{port}"})[0], 403)
 
-    def test_old_token_after_restart_is_a_clear_error(self):
+    def test_old_token_after_restart_is_read_again(self):
+        # A token from before a restart of Emulite: the library reads the new one by itself.
         e = Emulite()
         e._token = "f" * 64
-        with self.assertRaises(AuthenticationError):
-            e.list()
+        self.assertIsInstance(e.list(), list)
+
+    def test_a_token_still_refused_is_a_clear_error(self):
+        from emulite import client
+
+        e = Emulite()
+        e._token = "f" * 64
+        real = client._read_info
+        client._read_info = lambda: (e._port, "f" * 64)  # the file holds the refused token too
+        try:
+            with self.assertRaises(AuthenticationError):
+                e.list()
+        finally:
+            client._read_info = real
 
     # -- phones -----------------------------------------------------------------------------
     def test_lifecycle_and_shell(self):
